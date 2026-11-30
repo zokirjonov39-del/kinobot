@@ -8,6 +8,7 @@ import {
   getMovieDetails,
   getTrendingMovies,
   getRandomTopMovie,
+  getCatalogMovies,
 } from './services/tmdb.js';
 import {
   fixMovieQuery,
@@ -38,6 +39,59 @@ app.get('/health', (_req, res) => {
 
 app.get('/watch/:imdbId', (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'player.html'));
+});
+
+app.get('/app', (_req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'app.html'));
+});
+
+const synopsisCache = new Map();
+
+app.get('/api/movies', async (req, res) => {
+  try {
+    const { genre = 'all', query = '' } = req.query;
+    const movies = await getCatalogMovies({ genre, query });
+    res.json({
+      results: movies.map((m) => ({
+        id: m.id,
+        title: m.title,
+        year: m.release_date ? m.release_date.slice(0, 4) : 'N/A',
+        rating: m.vote_average ? Number(m.vote_average).toFixed(1) : 'N/A',
+        posterUrl: m.poster_path ? `https://image.tmdb.org/t/p/w500${m.poster_path}` : null,
+      })),
+    });
+  } catch (error) {
+    console.error('/api/movies error:', error.message);
+    res.status(500).json({ error: 'Failed to fetch movies' });
+  }
+});
+
+app.get('/api/movie/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const details = await getMovieDetails(id);
+    if (!details) {
+      return res.status(404).json({ error: 'Movie not found' });
+    }
+
+    let uzOverview = synopsisCache.get(String(id));
+    if (!uzOverview) {
+      uzOverview = await generateHookSynopsis(
+        details.title,
+        details.overview,
+        details.genres
+      );
+      synopsisCache.set(String(id), uzOverview);
+    }
+
+    res.json({
+      ...details,
+      uzOverview,
+    });
+  } catch (error) {
+    console.error('/api/movie/:id error:', error.message);
+    res.status(500).json({ error: 'Failed to fetch movie details' });
+  }
 });
 
 const server = app.listen(PORT, () => {

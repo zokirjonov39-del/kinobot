@@ -115,6 +115,57 @@ export async function getTrendingMovies() {
   }
 }
 
+const GENRE_MAP = {
+  horror: 27,
+  multfilm: 16,
+  jangari: 28,
+  fantastika: 878,
+  komediya: 35,
+  drama: 18,
+};
+
+/**
+ * Fetch movies for the Mini App catalog by search query, trending, genre, or popular.
+ * @param {{genre?: string, query?: string}} opts
+ * @returns {Promise<Array>}
+ */
+export async function getCatalogMovies({ genre = 'all', query = '' } = {}) {
+  try {
+    if (query && query.trim()) {
+      return await searchMovies(query.trim());
+    }
+
+    const key = (genre || 'all').toLowerCase();
+    if (key === 'trending') {
+      const { data } = await tmdbClient.get('/trending/movie/week', {
+        params: { api_key: getApiKey(), language: 'en-US' },
+      });
+      return data.results || [];
+    }
+
+    if (GENRE_MAP[key]) {
+      const { data } = await tmdbClient.get('/discover/movie', {
+        params: {
+          api_key: getApiKey(),
+          with_genres: GENRE_MAP[key],
+          sort_by: 'popularity.desc',
+          include_adult: false,
+          language: 'en-US',
+        },
+      });
+      return data.results || [];
+    }
+
+    const { data } = await tmdbClient.get('/movie/popular', {
+      params: { api_key: getApiKey(), language: 'en-US' },
+    });
+    return data.results || [];
+  } catch (error) {
+    console.error('TMDB getCatalogMovies error:', error.message);
+    return [];
+  }
+}
+
 /**
  * Fetch a random high-rated movie (rating >= 7.5).
  * @returns {Promise<Object|null>}
