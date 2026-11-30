@@ -12,9 +12,9 @@ import {
 } from './services/tmdb.js';
 import {
   fixMovieQuery,
-  generateHookSynopsis,
   identifyMovieFast,
-  translateTitlesBatch,
+  translateToUzbek,
+  translateBatchToUzbek,
 } from './services/aiService.js';
 import { getSocialMediaMetadata } from './services/instagram.js';
 
@@ -46,33 +46,22 @@ app.get('/app', (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'app.html'));
 });
 
-const synopsisCache = new Map();
-const titleCache = new Map();
-
 app.get('/api/movies', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   try {
     const { genre = 'all', query = '' } = req.query;
     const movies = await getCatalogMovies({ genre, query });
 
-    const uncached = movies.filter((m) => !titleCache.has(String(m.id)));
-    if (uncached.length > 0) {
-      const translated = await translateTitlesBatch(uncached.map((m) => m.title));
-      uncached.forEach((m, idx) => {
-        if (translated[idx]) {
-          titleCache.set(String(m.id), translated[idx]);
-        }
-      });
-    }
+    const translatedTitles = await translateBatchToUzbek(movies.map((m) => m.title));
+    const results = movies.map((m, idx) => ({
+      id: m.id,
+      title: translatedTitles[idx] || m.title,
+      year: m.release_date ? m.release_date.slice(0, 4) : 'N/A',
+      rating: m.vote_average ? Number(m.vote_average).toFixed(1) : 'N/A',
+      posterUrl: m.poster_path ? `https://image.tmdb.org/t/p/w500${m.poster_path}` : null,
+    }));
 
-    res.json({
-      results: movies.map((m) => ({
-        id: m.id,
-        title: titleCache.get(String(m.id)) || m.title,
-        year: m.release_date ? m.release_date.slice(0, 4) : 'N/A',
-        rating: m.vote_average ? Number(m.vote_average).toFixed(1) : 'N/A',
-        posterUrl: m.poster_path ? `https://image.tmdb.org/t/p/w500${m.poster_path}` : null,
-      })),
-    });
+    res.json({ results });
   } catch (error) {
     console.error('/api/movies error:', error.message);
     res.status(500).json({ error: 'Failed to fetch movies' });
@@ -80,6 +69,7 @@ app.get('/api/movies', async (req, res) => {
 });
 
 app.get('/api/movie/:id', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   try {
     const { id } = req.params;
     const details = await getMovieDetails(id);
@@ -87,22 +77,12 @@ app.get('/api/movie/:id', async (req, res) => {
       return res.status(404).json({ error: 'Movie not found' });
     }
 
-    let uzTitle = titleCache.get(String(id));
-    if (!uzTitle) {
-      const [translated] = await translateTitlesBatch([details.title]);
-      uzTitle = translated || details.title;
-      titleCache.set(String(id), uzTitle);
-    }
-
-    let uzOverview = synopsisCache.get(String(id));
-    if (!uzOverview) {
-      uzOverview = await generateHookSynopsis(
-        uzTitle,
-        details.overview,
-        details.genres
-      );
-      synopsisCache.set(String(id), uzOverview);
-    }
+    const [uzTitle, uzOverview] = await Promise.all([
+      translateToUzbek(details.title),
+      details.overview
+        ? translateToUzbek(details.overview)
+        : Promise.resolve("Ushbu film haqida qisqacha ma'lumot tez orada qo'shiladi."),
+    ]);
 
     res.json({
       ...details,
@@ -150,18 +130,15 @@ async function sendMovieCard(ctx, details, options = {}) {
     return ctx.reply('😔 Kechirasiz, film ma’lumotlarini yuklashda xatolik yuz berdi.');
   }
 
-  let hookSynopsis = synopsisCache.get(String(details.tmdbId));
-  if (!hookSynopsis) {
-    hookSynopsis = await generateHookSynopsis(
-      details.title,
-      details.overview,
-      details.genres
-    );
-    synopsisCache.set(String(details.tmdbId), hookSynopsis);
-  }
+  const [uzTitle, hookSynopsis] = await Promise.all([
+    translateToUzbek(details.title),
+    details.overview
+      ? translateToUzbek(details.overview)
+      : Promise.resolve('🎬 Ushbu film sizni birinchi daqiqadanoq o‘ziga tortadi. Hoziroq tomosha qiling!'),
+  ]);
 
   const caption = [
-    `🎬 <b>${escapeHtml(details.title)}</b>`,
+    `🎬 <b>${escapeHtml(uzTitle)}</b>`,
     `📅 <b>Yili:</b> ${escapeHtml(details.year)}  |  ⭐ <b>Reyting:</b> ${escapeHtml(details.rating)}`,
     `🎭 <b>Janri:</b> ${escapeHtml(details.genres)}`,
     '',

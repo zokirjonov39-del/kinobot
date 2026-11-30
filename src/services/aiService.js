@@ -3,7 +3,90 @@ import axios from 'axios';
 
 const MODEL_NAME = 'gemini-3.8-flash';
 const FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.8-flash-lite', 'gemini-2.5-flash-lite'];
-const GEMINI_TIMEOUT_MS = 10000;
+const GEMINI_TIMEOUT_MS = 25000;
+
+const uzTranslateCache = new Map();
+
+/**
+ * Fast, reliable Uzbek translation using Google Translate's free endpoint with in-memory Map cache.
+ * @param {string} text
+ * @returns {Promise<string>}
+ */
+export async function translateToUzbek(text) {
+  if (!text || !String(text).trim()) return '';
+  const key = String(text).trim();
+  if (uzTranslateCache.has(key)) {
+    return uzTranslateCache.get(key);
+  }
+
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=uz&dt=t&q=${encodeURIComponent(key)}`;
+    const { data } = await axios.get(url, { timeout: 5000 });
+    const translated = Array.isArray(data?.[0])
+      ? data[0].map((part) => part?.[0] || '').join('').trim()
+      : key;
+
+    const result = translated || key;
+    uzTranslateCache.set(key, result);
+    return result;
+  } catch (error) {
+    console.error('TRANSLATE ERROR:', error?.message || error);
+    return key;
+  }
+}
+
+/**
+ * Translate an array of movie titles in a SINGLE Google Translate request (joined by newline).
+ * @param {string[]} textsArray
+ * @returns {Promise<string[]>}
+ */
+export async function translateBatchToUzbek(textsArray = []) {
+  if (!textsArray.length) return [];
+
+  const results = new Array(textsArray.length);
+  const uncachedIndices = [];
+  const uncachedTexts = [];
+
+  textsArray.forEach((raw, idx) => {
+    const key = String(raw || '').trim();
+    if (!key) {
+      results[idx] = '';
+    } else if (uzTranslateCache.has(key)) {
+      results[idx] = uzTranslateCache.get(key);
+    } else {
+      uncachedIndices.push(idx);
+      uncachedTexts.push(key);
+    }
+  });
+
+  if (uncachedTexts.length === 0) {
+    return results;
+  }
+
+  try {
+    const joined = uncachedTexts.join('\n');
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=uz&dt=t&q=${encodeURIComponent(joined)}`;
+    const { data } = await axios.get(url, { timeout: 6000 });
+    const translatedFull = Array.isArray(data?.[0])
+      ? data[0].map((part) => part?.[0] || '').join('')
+      : joined;
+
+    const lines = translatedFull.split('\n');
+    uncachedIndices.forEach((origIdx, i) => {
+      const origText = uncachedTexts[i];
+      const translatedLine = (lines[i] || origText).trim();
+      uzTranslateCache.set(origText, translatedLine);
+      results[origIdx] = translatedLine;
+    });
+  } catch (error) {
+    console.error('TRANSLATE ERROR:', error?.message || error);
+    uncachedIndices.forEach((origIdx, i) => {
+      results[origIdx] = uncachedTexts[i];
+    });
+  }
+
+  return results;
+}
 
 function getAI() {
   const apiKey = process.env.GEMINI_API_KEY;
