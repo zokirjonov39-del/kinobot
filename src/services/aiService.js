@@ -1,0 +1,223 @@
+import { GoogleGenAI, Type } from '@google/genai';
+import axios from 'axios';
+
+const MODEL_NAME = 'gemini-3.8-flash';
+const FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.8-flash-lite', 'gemini-2.5-flash-lite'];
+const GEMINI_TIMEOUT_MS = 10000;
+
+function getAI() {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is not configured in environment variables.');
+  }
+  return new GoogleGenAI({ apiKey });
+}
+
+/**
+ * Call Gemini generateContent with automatic fallback to lite models and retry on 503 (high demand) errors.
+ * @param {GoogleGenAI} ai
+ * @param {Object} params
+ * @param {number} delayMs
+ */
+async function generateWithRetry(ai, params, delayMs = 2000) {
+  let lastError;
+  for (const model of FALLBACK_MODELS) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('Gemini API timeout (10s)')), GEMINI_TIMEOUT_MS)
+        );
+        return await Promise.race([
+          ai.models.generateContent({ ...params, model }),
+          timeoutPromise,
+        ]);
+      } catch (error) {
+        lastError = error;
+        const msg = String(error?.message || '');
+        const is503 =
+          error?.status === 503 ||
+          msg.includes('503') ||
+          msg.toLowerCase().includes('high demand') ||
+          msg.toLowerCase().includes('unavailable');
+
+        if (is503) {
+          console.warn(`Gemini ${model} 503 (high demand). Attempt ${attempt}/2...`);
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, delayMs));
+            continue;
+          }
+          // Move to next fallback model
+          break;
+        }
+        throw error;
+      }
+    }
+  }
+  throw lastError;
+}
+
+/**
+ * Fix spelling mistakes or translate Uzbek/Russian movie title into the exact English/original title.
+ * @param {string} rawQuery
+ * @returns {Promise<string>}
+ */
+export async function fixMovieQuery(rawQuery) {
+  try {
+    const ai = getAI();
+    const response = await generateWithRetry(ai, {
+      model: MODEL_NAME,
+      contents: `The user is searching for a movie with the query: "${rawQuery}".
+It may be in Uzbek, Russian, or English, and may contain typos or informal phrasing.
+Return ONLY the most likely official English or original movie title (no year, no quotes, no explanation).`,
+    });
+    const cleaned = response.text?.trim();
+    return cleaned || rawQuery;
+  } catch (error) {
+    console.error('Gemini fixMovieQuery error:', error.message);
+    return rawQuery;
+  }
+}
+
+/**
+ * Rewrite a TMDB plot into 2-3 gripping, spoiler-free Uzbek sentences.
+ * @param {string} title
+ * @param {string} overview
+ * @param {string} genres
+ * @returns {Promise<string>}
+ */
+export async function generateHookSynopsis(title, overview, genres) {
+  if (!overview) {
+    return '🎬 Ushbu film sizni birinchi daqiqadanoq o‘ziga tortadi. Hoziroq tomosha qiling!';
+  }
+  try {
+    const ai = getAI();
+    const response = await generateWithRetry(ai, {
+      model: MODEL_NAME,
+      contents: `Rewrite the following movie plot into 2-3 gripping, intriguing, spoiler-free sentences in natural, engaging Uzbek (Latin script). Make the reader immediately want to watch the movie. Do not use hashtags or markdown headers.
+
+Movie: ${title}
+Genres: ${genres}
+Plot: ${overview}`,
+    });
+    return response.text?.trim() || overview;
+  } catch (error) {
+    console.error('Gemini generateHookSynopsis error:', error.message);
+    return overview;
+  }
+}
+
+/**
+ * Fast movie identification:
+ * 1. Try caption/description first (fastest).
+ * 2. Fallback to thumbnail image if caption is inconclusive.
+ * @param {string} caption
+ * @param {string|null} thumbnailUrl
+ * @returns {Promise<{title: string|null, year: number|null}>}
+ */
+export async function identifyMovieFast(caption = '', thumbnailUrl = null) {
+  const ai = getAI();
+  const jsonConfig = {
+    responseMimeType: 'application/json',
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        title: { type: Type.STRING, nullable: true },
+        year: { type: Type.INTEGER, nullable: true },
+      },
+      required: ['title'],
+    },
+  };
+
+  // Step 1: Try caption alone
+  if (caption && caption.trim().length > 2) {
+    try {
+      const res = await generateWithRetry(ai, {
+        model: MODEL_NAME,
+        contents: `Extract the exact movie or TV series title and release year from this Instagram caption. If no movie is clearly mentioned, return null for title.
+Caption: "${caption}"`,
+        config: jsonConfig,
+      });
+      const parsed = JSON.parse(res.text || '{}');
+      if (parsed.title) {
+        return { title: parsed.title, year: parsed.year || null };
+      }
+    } catch (error) {
+      console.error('Gemini caption identification error:', error.message);
+    }
+  }
+
+  // Step 2: Fallback to thumbnail image
+  if (thumbnailUrl) {
+    try {
+      const imgRes = await axios.get(thumbnailUrl, {
+        responseType: 'arraybuffer',
+        timeout: 5000,
+      });
+      const base64Image = Buffer.from(imgRes.data).toString('base64');
+      const mimeType = imgRes.headers['content-type'] || 'image/jpeg';
+
+      const res = await generateWithRetry(ai, {
+        model: MODEL_NAME,
+        contents: [
+          {
+            inlineData: {
+              data: base64Image,
+              mimeType,
+            },
+          },
+          {
+            text: `Identify the exact movie or TV series shown in this thumbnail image.
+Caption context: "${caption || 'None'}"
+Return the official English title and release year (or null if unknown).`,
+          },
+        ],
+        config: jsonConfig,
+      });
+
+      const parsed = JSON.parse(res.text || '{}');
+      if (parsed.title) {
+        return {
+          title: parsed.title,
+          year: parsed.year || null,
+        };
+      }
+    } catch (error) {
+      console.error('Gemini thumbnail identification error:', error.message);
+    }
+  }
+
+  // Step 3: Regex fallback if all Gemini models are busy/unavailable
+  const regexTitle = extractMovieFromCaptionRegex(caption);
+  if (regexTitle) {
+    return { title: regexTitle, year: null };
+  }
+
+  return { title: null, year: null };
+}
+
+/**
+ * Fallback: extract a probable movie title from quotes, brackets, or the first line of an Instagram caption.
+ * @param {string} caption
+ * @returns {string|null}
+ */
+function extractMovieFromCaptionRegex(caption = '') {
+  if (!caption || !caption.trim()) return null;
+
+  // 1. Check for text inside quotes or brackets: «...», "...", (...), [...]
+  const bracketMatch = caption.match(/[«"(\[]([^»"\)\]\n]{2,60})[»")\]]/);
+  if (bracketMatch?.[1]) {
+    const candidate = bracketMatch[1].trim();
+    if (!candidate.startsWith('#') && !candidate.startsWith('@') && !candidate.startsWith('http')) {
+      return candidate;
+    }
+  }
+
+  // 2. Fallback to the first non-empty line, stripped of hashtags, mentions, and URLs
+  const firstLine = caption
+    .split(/\r?\n/)
+    .map((l) => l.replace(/https?:\/\/\S+|#\S+|@\S+/g, '').trim())
+    .find((l) => l.length >= 2 && l.length <= 80);
+
+  return firstLine || null;
+}
+

@@ -1,0 +1,23 @@
+{
+  "name": "film-qidir-uz",
+  "version": "1.0.0",
+  "description": "100% automated, zero-maintenance Telegram movie bot with Gemini AI, TMDB, Instagram Reel recognition, and Mini App HD Player.",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js"
+  },
+  "dependencies": {
+    "@google/genai": "^1.0.0",
+    "axios": "^1.7.9",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "telegraf": "^4.16.3",
+    "yt-dlp-exec": "^1.0.2"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
+

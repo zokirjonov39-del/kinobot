@@ -1,0 +1,145 @@
+import axios from 'axios';
+
+const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
+const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p/w500';
+
+const tmdbClient = axios.create({
+  baseURL: TMDB_BASE_URL,
+  timeout: 10000,
+});
+
+function getApiKey() {
+  const key = process.env.TMDB_API_KEY;
+  if (!key) {
+    throw new Error('TMDB_API_KEY is not configured in environment variables.');
+  }
+  return key;
+}
+
+/**
+ * Search movies on TMDB by title.
+ * @param {string} query
+ * @param {number|string|null} year
+ * @returns {Promise<Array>}
+ */
+export async function searchMovies(query, year = null) {
+  try {
+    const params = {
+      api_key: getApiKey(),
+      query: query.trim(),
+      include_adult: false,
+      language: 'en-US',
+    };
+    if (year) {
+      params.year = year;
+    }
+    const { data } = await tmdbClient.get('/search/movie', { params });
+    return (data.results || []).filter((m) => m.title);
+  } catch (error) {
+    console.error('TMDB searchMovies error:', error.message);
+    return [];
+  }
+}
+
+/**
+ * Fetch full movie details including external_ids (imdb_id), videos (trailers), and similar movies.
+ * @param {number|string} tmdbId
+ * @returns {Promise<Object|null>}
+ */
+export async function getMovieDetails(tmdbId) {
+  try {
+    const { data } = await tmdbClient.get(`/movie/${tmdbId}`, {
+      params: {
+        api_key: getApiKey(),
+        append_to_response: 'external_ids,videos,similar',
+        language: 'en-US',
+      },
+    });
+
+    const imdbId = data.external_ids?.imdb_id || data.imdb_id || null;
+    const posterUrl = data.poster_path ? `${TMDB_IMAGE_BASE}${data.poster_path}` : null;
+    const year = data.release_date ? data.release_date.slice(0, 4) : 'N/A';
+    const rating = data.vote_average ? Number(data.vote_average).toFixed(1) : 'N/A';
+    const genres = (data.genres || []).map((g) => g.name).slice(0, 3).join(', ') || 'Kino';
+
+    // Find best YouTube trailer
+    const videos = data.videos?.results || [];
+    const trailer =
+      videos.find((v) => v.site === 'YouTube' && v.type === 'Trailer') ||
+      videos.find((v) => v.site === 'YouTube');
+    const trailerUrl = trailer ? `https://www.youtube.com/watch?v=${trailer.key}` : null;
+
+    // Top 3 similar movies
+    const similar = (data.similar?.results || []).slice(0, 3).map((m) => ({
+      id: m.id,
+      title: m.title,
+      year: m.release_date ? m.release_date.slice(0, 4) : 'N/A',
+      rating: m.vote_average ? Number(m.vote_average).toFixed(1) : 'N/A',
+    }));
+
+    return {
+      tmdbId: data.id,
+      imdbId,
+      title: data.title,
+      originalTitle: data.original_title,
+      year,
+      rating,
+      genres,
+      overview: data.overview || '',
+      posterUrl,
+      trailerUrl,
+      similar,
+    };
+  } catch (error) {
+    console.error('TMDB getMovieDetails error:', error.message);
+    return null;
+  }
+}
+
+/**
+ * Fetch trending movies of the week.
+ * @returns {Promise<Array>}
+ */
+export async function getTrendingMovies() {
+  try {
+    const { data } = await tmdbClient.get('/trending/movie/week', {
+      params: {
+        api_key: getApiKey(),
+        language: 'en-US',
+      },
+    });
+    return (data.results || []).slice(0, 5);
+  } catch (error) {
+    console.error('TMDB getTrendingMovies error:', error.message);
+    return [];
+  }
+}
+
+/**
+ * Fetch a random high-rated movie (rating >= 7.5).
+ * @returns {Promise<Object|null>}
+ */
+export async function getRandomTopMovie() {
+  try {
+    const randomPage = Math.floor(Math.random() * 10) + 1;
+    const { data } = await tmdbClient.get('/discover/movie', {
+      params: {
+        api_key: getApiKey(),
+        sort_by: 'popularity.desc',
+        'vote_average.gte': 7.5,
+        'vote_count.gte': 500,
+        include_adult: false,
+        page: randomPage,
+        language: 'en-US',
+      },
+    });
+    const results = data.results || [];
+    if (!results.length) return null;
+    const pick = results[Math.floor(Math.random() * results.length)];
+    return getMovieDetails(pick.id);
+  } catch (error) {
+    console.error('TMDB getRandomTopMovie error:', error.message);
+    return null;
+  }
+}
+
