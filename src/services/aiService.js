@@ -79,6 +79,42 @@ Return ONLY the most likely official English or original movie title (no year, n
 }
 
 /**
+ * Translate an array of movie titles into natural Uzbek (Latin script) in a single Gemini API call.
+ * @param {string[]} titles
+ * @returns {Promise<string[]>}
+ */
+export async function translateTitlesBatch(titles = []) {
+  if (!titles.length) return [];
+  try {
+    const ai = getAI();
+    const response = await generateWithRetry(ai, {
+      model: MODEL_NAME,
+      contents: `Translate the following movie titles into natural Uzbek (Latin script), preserving well-known Uzbek titles (e.g., "Iron Man" -> "Temir odam", "The Hunger Games" -> "Ochlik o'yinlari").
+Return ONLY a JSON array of strings in the exact same order and length as the input.
+
+Titles: ${JSON.stringify(titles)}`,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text || '[]');
+    if (Array.isArray(parsed) && parsed.length === titles.length) {
+      return parsed;
+    }
+    console.error('Gemini translateTitlesBatch length mismatch:', parsed);
+    return titles;
+  } catch (error) {
+    console.error('Gemini translateTitlesBatch error:', error?.message || error);
+    return titles;
+  }
+}
+
+/**
  * Rewrite a TMDB plot into 2-3 gripping, spoiler-free Uzbek sentences.
  * @param {string} title
  * @param {string} overview

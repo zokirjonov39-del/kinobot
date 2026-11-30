@@ -14,6 +14,7 @@ import {
   fixMovieQuery,
   generateHookSynopsis,
   identifyMovieFast,
+  translateTitlesBatch,
 } from './services/aiService.js';
 import { getSocialMediaMetadata } from './services/instagram.js';
 
@@ -46,15 +47,27 @@ app.get('/app', (_req, res) => {
 });
 
 const synopsisCache = new Map();
+const titleCache = new Map();
 
 app.get('/api/movies', async (req, res) => {
   try {
     const { genre = 'all', query = '' } = req.query;
     const movies = await getCatalogMovies({ genre, query });
+
+    const uncached = movies.filter((m) => !titleCache.has(String(m.id)));
+    if (uncached.length > 0) {
+      const translated = await translateTitlesBatch(uncached.map((m) => m.title));
+      uncached.forEach((m, idx) => {
+        if (translated[idx]) {
+          titleCache.set(String(m.id), translated[idx]);
+        }
+      });
+    }
+
     res.json({
       results: movies.map((m) => ({
         id: m.id,
-        title: m.title,
+        title: titleCache.get(String(m.id)) || m.title,
         year: m.release_date ? m.release_date.slice(0, 4) : 'N/A',
         rating: m.vote_average ? Number(m.vote_average).toFixed(1) : 'N/A',
         posterUrl: m.poster_path ? `https://image.tmdb.org/t/p/w500${m.poster_path}` : null,
@@ -74,10 +87,17 @@ app.get('/api/movie/:id', async (req, res) => {
       return res.status(404).json({ error: 'Movie not found' });
     }
 
+    let uzTitle = titleCache.get(String(id));
+    if (!uzTitle) {
+      const [translated] = await translateTitlesBatch([details.title]);
+      uzTitle = translated || details.title;
+      titleCache.set(String(id), uzTitle);
+    }
+
     let uzOverview = synopsisCache.get(String(id));
     if (!uzOverview) {
       uzOverview = await generateHookSynopsis(
-        details.title,
+        uzTitle,
         details.overview,
         details.genres
       );
@@ -86,6 +106,7 @@ app.get('/api/movie/:id', async (req, res) => {
 
     res.json({
       ...details,
+      title: uzTitle,
       uzOverview,
     });
   } catch (error) {
