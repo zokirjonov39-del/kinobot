@@ -401,7 +401,7 @@
       <span id="playerTitle">Pleyer</span>
       <button class="player-back" id="closePlayer">⬅️ Orqaga</button>
     </div>
-    <iframe id="playerFrame" src="" allowfullscreen allow="autoplay; encrypted-media"></iframe>
+    <iframe id="playerFrame" src="" allowfullscreen allow="autoplay; fullscreen; encrypted-media; picture-in-picture"></iframe>
   </div>
 
   <script>
@@ -481,42 +481,58 @@
         document.getElementById('modalDesc').textContent = movie.uzOverview || movie.overview || 'Tavsif mavjud emas.';
 
         const langButtons = document.getElementById('langButtons');
+        const uzbekMovies = {}; // Local Uzbek embed/video map by tmdbId
 
-        // 1. Uzbek language (search link for Uzbek dub)
+        function getYouTubeEmbed(url) {
+          if (!url) return null;
+          const m = url.match(/(?:v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+          return m ? `https://www.youtube.com/embed/${m[1]}?autoplay=1` : null;
+        }
+
+        // 1. Uzbek language (in-app embed or clean in-app notice + trailer)
         const uzBtn = document.createElement('button');
         uzBtn.className = 'lang-btn primary';
         uzBtn.textContent = "🇺🇿 O'zbek tilida ko'rish";
         uzBtn.onclick = () => {
-          const q = encodeURIComponent(`${movie.title} ${movie.year} o'zbek tilida`);
-          const url = `https://www.google.com/search?q=${q}`;
-          if (tg?.openLink) tg.openLink(url);
-          else window.open(url, '_blank');
+          if (uzbekMovies[movie.tmdbId]) {
+            openPlayer(`${movie.title} (UZ)`, uzbekMovies[movie.tmdbId]);
+            return;
+          }
+          const trailerEmbed = getYouTubeEmbed(movie.trailerUrl);
+          if (trailerEmbed) {
+            openPlayer(`${movie.title} — Treyler (O'zbekcha dublyaj tez orada)`, trailerEmbed);
+          } else {
+            document.getElementById('modalDesc').innerHTML =
+              `<strong>ℹ️ Eslatma:</strong> O'zbekcha dublyaj tez orada qo'shiladi, hozircha Rus yoki Ingliz tilida HD formatda ko'rishingiz mumkin.`;
+          }
         };
         langButtons.appendChild(uzBtn);
 
-        // 2. Russian language (Kinobox / Kodik embed)
-        const ruBtn = document.createElement('button');
-        ruBtn.className = 'lang-btn';
-        ruBtn.textContent = '🇷🇺 Rus tilida (HD Pleyer)';
-        ruBtn.onclick = () => {
-          const url = movie.imdbId
-            ? `https://kinobox.tv/api/players?imdb=${movie.imdbId}`
-            : `https://kinobox.tv/api/players?tmdb=${movie.tmdbId}`;
-          openPlayer(`${movie.title} (RU)`, url);
-        };
-        langButtons.appendChild(ruBtn);
+        // 2. Russian language (Kinobox & AutoEmbed)
+        const ruBtn1 = document.createElement('button');
+        ruBtn1.className = 'lang-btn';
+        ruBtn1.textContent = '🇷🇺 Rus tili (Kinobox)';
+        ruBtn1.onclick = () => openPlayer(`${movie.title} (RU)`, `https://kinobox.tv/api/players?tmdb=${movie.tmdbId}`);
+        langButtons.appendChild(ruBtn1);
 
-        // 3. English language (VidSrc embed)
-        const enBtn = document.createElement('button');
-        enBtn.className = 'lang-btn';
-        enBtn.textContent = '🇬🇧 Ingliz tilida (HD Pleyer)';
-        enBtn.onclick = () => {
-          const url = movie.imdbId
-            ? `https://vidsrc.xyz/embed/movie/${movie.imdbId}`
-            : `https://vidsrc.xyz/embed/movie/${movie.tmdbId}`;
-          openPlayer(`${movie.title} (EN)`, url);
-        };
-        langButtons.appendChild(enBtn);
+        const ruBtn2 = document.createElement('button');
+        ruBtn2.className = 'lang-btn';
+        ruBtn2.textContent = '🇷🇺 Rus tili (AutoEmbed)';
+        ruBtn2.onclick = () => openPlayer(`${movie.title} (RU)`, `https://autoembed.co/movie/tmdb/${movie.tmdbId}`);
+        langButtons.appendChild(ruBtn2);
+
+        // 3. English language (VidSrc.cc & VidSrc.me)
+        const enBtn1 = document.createElement('button');
+        enBtn1.className = 'lang-btn';
+        enBtn1.textContent = '🇬🇧 Ingliz tili (Server 1)';
+        enBtn1.onclick = () => openPlayer(`${movie.title} (EN)`, `https://vidsrc.cc/v2/embed/movie/${movie.tmdbId}`);
+        langButtons.appendChild(enBtn1);
+
+        const enBtn2 = document.createElement('button');
+        enBtn2.className = 'lang-btn';
+        enBtn2.textContent = '🇬🇧 Ingliz tili (Server 2)';
+        enBtn2.onclick = () => openPlayer(`${movie.title} (EN)`, `https://vidsrc.me/embed/movie?tmdb=${movie.tmdbId}`);
+        langButtons.appendChild(enBtn2);
       } catch (err) {
         document.getElementById('modalDesc').textContent = '⚠️ Ma’lumotlarni yuklashda xatolik.';
       }

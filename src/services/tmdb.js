@@ -28,7 +28,7 @@ export async function searchMovies(query, year = null) {
       api_key: getApiKey(),
       query: query.trim(),
       include_adult: false,
-      language: 'en-US',
+      language: 'ru-RU',
     };
     if (year) {
       params.year = year;
@@ -52,7 +52,7 @@ export async function getMovieDetails(tmdbId) {
       params: {
         api_key: getApiKey(),
         append_to_response: 'external_ids,videos,similar',
-        language: 'en-US',
+        language: 'ru-RU',
       },
     });
 
@@ -138,7 +138,7 @@ export async function getCatalogMovies({ genre = 'all', query = '' } = {}) {
     const key = (genre || 'all').toLowerCase();
     if (key === 'trending') {
       const { data } = await tmdbClient.get('/trending/movie/week', {
-        params: { api_key: getApiKey(), language: 'en-US' },
+        params: { api_key: getApiKey(), language: 'ru-RU' },
       });
       return data.results || [];
     }
@@ -150,14 +150,14 @@ export async function getCatalogMovies({ genre = 'all', query = '' } = {}) {
           with_genres: GENRE_MAP[key],
           sort_by: 'popularity.desc',
           include_adult: false,
-          language: 'en-US',
+          language: 'ru-RU',
         },
       });
       return data.results || [];
     }
 
     const { data } = await tmdbClient.get('/movie/popular', {
-      params: { api_key: getApiKey(), language: 'en-US' },
+      params: { api_key: getApiKey(), language: 'ru-RU' },
     });
     return data.results || [];
   } catch (error) {

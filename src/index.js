@@ -15,7 +15,7 @@ import {
   generateHookSynopsis,
   identifyMovieFast,
 } from './services/aiService.js';
-import { getInstagramMetadata } from './services/instagram.js';
+import { getSocialMediaMetadata } from './services/instagram.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3000;
@@ -103,7 +103,7 @@ const server = app.listen(PORT, () => {
 // ==========================================
 const bot = new Telegraf(BOT_TOKEN);
 
-const INSTAGRAM_REGEX = /https?:\/\/(?:www\.)?instagram\.com\/(?:reel|p|tv)\/[^\s]+/i;
+const URL_REGEX = /https?:\/\/[^\s]+/i;
 
 function escapeHtml(text = '') {
   return String(text)
@@ -129,11 +129,15 @@ async function sendMovieCard(ctx, details, options = {}) {
     return ctx.reply('😔 Kechirasiz, film ma’lumotlarini yuklashda xatolik yuz berdi.');
   }
 
-  const hookSynopsis = await generateHookSynopsis(
-    details.title,
-    details.overview,
-    details.genres
-  );
+  let hookSynopsis = synopsisCache.get(String(details.tmdbId));
+  if (!hookSynopsis) {
+    hookSynopsis = await generateHookSynopsis(
+      details.title,
+      details.overview,
+      details.genres
+    );
+    synopsisCache.set(String(details.tmdbId), hookSynopsis);
+  }
 
   const caption = [
     `🎬 <b>${escapeHtml(details.title)}</b>`,
@@ -282,22 +286,22 @@ bot.on('text', async (ctx) => {
   const text = ctx.message.text.trim();
   if (text.startsWith('/')) return;
 
-  // 1. Instagram Reel / Post Link Detection
-  const igMatch = text.match(INSTAGRAM_REGEX);
-  if (igMatch) {
-    const igUrl = igMatch[0];
-    const statusMsg = await ctx.reply('⏳ Video tahlil qilinmoqda...');
+  // 1. Universal Social / Video Link Detection (Instagram, YouTube, TikTok, Facebook, X, etc.)
+  const urlMatch = text.match(URL_REGEX);
+  if (urlMatch) {
+    const mediaUrl = urlMatch[0];
+    const statusMsg = await ctx.reply('⏳ Havola tahlil qilinmoqda...');
 
     try {
-      const igData = await getInstagramMetadata(igUrl);
-      const identified = await identifyMovieFast(igData.caption, igData.thumbnailUrl);
+      const socialData = await getSocialMediaMetadata(mediaUrl);
+      const identified = await identifyMovieFast(socialData.caption, socialData.thumbnailUrl);
 
       if (!identified.title) {
         await ctx.telegram.editMessageText(
           ctx.chat.id,
           statusMsg.message_id,
           undefined,
-          '😔 Videodan film nomini aniqlab bo‘lmadi. Boshqa video yoki film nomini yuborib ko‘ring.'
+          '😔 Havoladan film nomini aniqlab bo‘lmadi. Boshqa havola yoki film nomini yuborib ko‘ring.'
         );
         return;
       }
@@ -321,10 +325,10 @@ bot.on('text', async (ctx) => {
 
       await ctx.telegram.deleteMessage(ctx.chat.id, statusMsg.message_id).catch(() => {});
       const details = await getMovieDetails(results[0].id);
-      await sendMovieCard(ctx, details, { instagramUrl: igUrl });
+      await sendMovieCard(ctx, details, { instagramUrl: mediaUrl });
     } catch (error) {
-      console.error('Instagram flow error:', error.message);
-      await ctx.reply('😔 Video tahlilida xatolik yuz berdi. Keyinroq urinib ko‘ring.');
+      console.error('Social link flow error:', error.message);
+      await ctx.reply('😔 Havola tahlilida xatolik yuz berdi. Keyinroq urinib ko‘ring.');
     }
     return;
   }
