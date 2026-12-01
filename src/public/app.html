@@ -114,6 +114,44 @@
       border-color: var(--accent);
     }
 
+    /* Uzbek Dub Section */
+    .uz-section {
+      padding: 12px 14px 4px;
+      display: none;
+    }
+
+    .uz-section.visible { display: block; }
+
+    .uz-section-title {
+      font-size: 15px;
+      font-weight: 800;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .uz-scroll {
+      display: flex;
+      gap: 10px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding-bottom: 6px;
+    }
+
+    .uz-scroll::-webkit-scrollbar { display: none; }
+
+    .uz-card {
+      flex: 0 0 132px;
+      background: var(--surface);
+      border: 1px solid rgba(229, 9, 20, 0.35);
+      border-radius: 12px;
+      overflow: hidden;
+      cursor: pointer;
+    }
+
+    .uz-card .poster-wrap { aspect-ratio: 2 / 3; }
+
     /* Grid */
     .grid {
       display: grid;
@@ -431,6 +469,11 @@
     </div>
   </header>
 
+  <section class="uz-section" id="uzSection">
+    <div class="uz-section-title">🇺🇿 O'zbek tilida (Dublyaj)</div>
+    <div class="uz-scroll" id="uzScroll"></div>
+  </section>
+
   <main class="grid" id="moviesGrid">
     <div class="status-msg">⏳ Kinolar yuklanmoqda...</div>
   </main>
@@ -581,25 +624,96 @@
         document.getElementById('modalDesc').textContent = movie.uzOverview || movie.overview || 'Tavsif mavjud emas.';
 
         const langButtons = document.getElementById('langButtons');
-        const uzbekMovies = {}; // Local Uzbek embed/video map by tmdbId
 
-        // 1. Uzbek language (full movie player)
-        const uzBtn = document.createElement('button');
-        uzBtn.className = 'lang-btn primary';
-        uzBtn.textContent = "🇺🇿 O'zbek tili";
-        uzBtn.onclick = () => {
-          if (uzbekMovies[movie.tmdbId]) {
-            openPlayer(`${movie.title} (UZ)`, uzbekMovies[movie.tmdbId], '', movie.tmdbId);
-            return;
-          }
-          openPlayer(
-            `${movie.title} (UZ)`,
-            `https://player.videasy.net/movie/${movie.tmdbId}`,
-            "ℹ️ O'zbekcha dublyaj tez orada qo'shiladi. Hozircha to'liq film pleyeri ochildi.",
-            movie.tmdbId
-          );
-        };
-        langButtons.appendChild(uzBtn);
+        // 1. Uzbek language (Telegram closed channel or fallback vidlink.pro)
+        if (movie.uzChannelMessageId) {
+          const uzTgBtn = document.createElement('button');
+          uzTgBtn.className = 'lang-btn primary';
+          uzTgBtn.textContent = "🇺🇿 O'zbek tilida ko'rish (Telegram)";
+          uzTgBtn.onclick = async () => {
+            const userId = tg?.initDataUnsafe?.user?.id;
+            if (!userId) {
+              alert("Iltimos, Mini App'ni Telegram bot ichidan oching.");
+              return;
+            }
+            uzTgBtn.disabled = true;
+            uzTgBtn.textContent = '⏳ Yuborilmoqda...';
+            try {
+              const sendRes = await fetch('/api/send-movie', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  userId,
+                  channelMessageId: movie.uzChannelMessageId,
+                }),
+              });
+              const sendData = await sendRes.json();
+              if (sendData.ok) {
+                uzTgBtn.textContent = '✅ Kino Telegram chatingizga yuborildi!';
+                if (tg?.showAlert) tg.showAlert('✅ Kino Telegram chatingizga yuborildi!');
+              } else {
+                uzTgBtn.textContent = '⚠️ Yuborishda xatolik. Qayta urinib ko‘ring';
+                uzTgBtn.disabled = false;
+              }
+            } catch {
+              uzTgBtn.textContent = '⚠️ Yuborishda xatolik. Qayta urinib ko‘ring';
+              uzTgBtn.disabled = false;
+            }
+          };
+          langButtons.appendChild(uzTgBtn);
+        } else {
+          const uzBtn = document.createElement('button');
+          uzBtn.className = 'lang-btn primary';
+          uzBtn.textContent = "🇺🇿 O'zbek tilida ko'rish";
+          uzBtn.onclick = async () => {
+            uzBtn.disabled = true;
+            uzBtn.textContent = "🔍 O'zbekcha dublyaj qidirilmoqda...";
+            try {
+              const params = new URLSearchParams({
+                title: movie.title || '',
+                year: movie.year || '',
+              });
+              const pRes = await fetch(`/api/uz-player?${params.toString()}`);
+              const pData = await pRes.json();
+
+              if (pData.found && pData.url) {
+                openPlayer(`${movie.title} (UZ)`, pData.url, '', movie.tmdbId, pData.type);
+                uzBtn.disabled = false;
+                uzBtn.textContent = "🇺🇿 O'zbek tilida ko'rish";
+                return;
+              }
+
+              uzBtn.style.display = 'none';
+              const fbWrap = document.createElement('div');
+              fbWrap.style.cssText = 'display:grid;gap:8px;';
+              (pData.fallbackLinks || []).forEach((link) => {
+                const fbBtn = document.createElement('button');
+                fbBtn.className = 'lang-btn primary';
+                fbBtn.textContent = link.name.includes('Uzmovi')
+                  ? "🇺🇿 Uzmovi'da ochish"
+                  : "🇺🇿 Asilmedia'da ochish";
+                fbBtn.onclick = () => {
+                  if (tg?.openLink) tg.openLink(link.url);
+                  else window.open(link.url, '_blank');
+                };
+                fbWrap.appendChild(fbBtn);
+              });
+
+              const backupBtn = document.createElement('button');
+              backupBtn.className = 'lang-btn';
+              backupBtn.textContent = '🎬 Zaxira pleyerda ochish (HD)';
+              backupBtn.onclick = () =>
+                openPlayer(`${movie.title} (HD)`, `https://vidlink.pro/movie/${movie.tmdbId}`, '', movie.tmdbId);
+              fbWrap.appendChild(backupBtn);
+
+              langButtons.prepend(fbWrap);
+            } catch {
+              uzBtn.disabled = false;
+              uzBtn.textContent = "🇺🇿 O'zbek tilida ko'rish";
+            }
+          };
+          langButtons.appendChild(uzBtn);
+        }
 
         // 2. Russian language (full movie player)
         const ruBtn = document.createElement('button');
@@ -645,7 +759,7 @@
       else if (el.mozRequestFullScreen) el.mozRequestFullScreen();
     }
 
-    function openPlayer(title, url, notice = '', tmdbId = null) {
+    function openPlayer(title, url, notice = '', tmdbId = null, forceType = null) {
       currentTmdbId = tmdbId;
       currentPlayerIdx = 0;
       document.getElementById('playerTitle').textContent = title;
@@ -656,7 +770,7 @@
         playerNotice.classList.remove('active');
       }
 
-      const isDirectVideo = /\.(mp4|webm|m3u8)(\?|$)/i.test(url);
+      const isDirectVideo = forceType === 'video' || (forceType !== 'iframe' && /\.(mp4|webm|m3u8)(\?|$)/i.test(url));
       switchPlayerBtn.style.display = !isDirectVideo && tmdbId ? 'inline-block' : 'none';
 
       if (isDirectVideo) {
@@ -733,8 +847,43 @@
       if (e.key === 'Enter') loadMovies(currentGenre, searchInput.value.trim());
     });
 
+    async function loadUzMovies() {
+      try {
+        const res = await fetch('/api/uz-movies');
+        const data = await res.json();
+        const list = data.results || [];
+        const section = document.getElementById('uzSection');
+        const scroll = document.getElementById('uzScroll');
+        if (!list.length) {
+          section.classList.remove('visible');
+          return;
+        }
+        section.classList.add('visible');
+        scroll.innerHTML = '';
+        list.forEach((m) => {
+          const card = document.createElement('div');
+          card.className = 'uz-card';
+          card.innerHTML = `
+            <div class="poster-wrap">
+              <img src="${m.posterUrl || 'https://via.placeholder.com/300x450/141821/9aa4b2?text=UZ+Kino'}" alt="${m.title}" loading="lazy" />
+              <span class="rating-badge">⭐ ${m.rating || '8.0'}</span>
+            </div>
+            <div class="card-info">
+              <div class="card-title">${m.title}</div>
+              <div class="card-year">${m.genres || "O'zbek kino"}</div>
+            </div>
+          `;
+          card.onclick = () => openMovieDetail(m.tmdbId);
+          scroll.appendChild(card);
+        });
+      } catch {}
+    }
+
     checkAppAccess().then((allowed) => {
-      if (allowed) loadMovies('all');
+      if (allowed) {
+        loadUzMovies();
+        loadMovies('all');
+      }
     });
   </script>
 </body>

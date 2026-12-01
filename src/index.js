@@ -25,11 +25,18 @@ import {
   getRecentUsers,
   getActiveUsers,
 } from './services/userStore.js';
+import {
+  getAllUzMovies,
+  findUzMovieByTmdbId,
+  upsertUzMovie,
+} from './services/uzMovieStore.js';
+import { findUzbekPlayer } from './services/uzParser.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3000;
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const ADMIN_ID = process.env.ADMIN_ID ? String(process.env.ADMIN_ID).trim() : null;
+const MOVIE_CHANNEL_ID = process.env.MOVIE_CHANNEL_ID ? String(process.env.MOVIE_CHANNEL_ID).trim() : null;
 const WEBAPP_URL = (process.env.WEBAPP_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
 
 if (!BOT_TOKEN) {
@@ -100,12 +107,64 @@ app.get('/api/movies', async (req, res) => {
   }
 });
 
+app.get('/api/uz-movies', (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ results: getAllUzMovies() });
+});
+
+app.get('/api/uz-player', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const { title = '', year = '' } = req.query;
+    const result = await findUzbekPlayer(title, year);
+    return res.json(result);
+  } catch (error) {
+    console.error('/api/uz-player error:', error.message);
+    return res.json({
+      found: false,
+      fallbackLinks: [
+        { name: "Uzmovi (O'zbekcha)", url: `https://uzmovi.tv/search?q=${encodeURIComponent(req.query.title || '')}` },
+        { name: "Asilmedia (O'zbekcha)", url: `https://asilmedia.org/index.php?do=search&subaction=search&story=${encodeURIComponent(req.query.title || '')}` },
+      ],
+    });
+  }
+});
+
+app.post('/api/send-movie', async (req, res) => {
+  try {
+    const { userId, channelMessageId } = req.body || {};
+    if (!userId || !channelMessageId || !MOVIE_CHANNEL_ID) {
+      return res.status(400).json({ error: 'Missing userId, channelMessageId, or MOVIE_CHANNEL_ID' });
+    }
+    await bot.telegram.copyMessage(userId, MOVIE_CHANNEL_ID, Number(channelMessageId));
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error('/api/send-movie error:', error.message);
+    return res.status(500).json({ error: 'Failed to send movie' });
+  }
+});
+
 app.get('/api/movie/:id', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
     const { id } = req.params;
+    const localUz = findUzMovieByTmdbId(id);
+
+    if (String(id).startsWith('uz_') && localUz) {
+      return res.json({
+        ...localUz,
+        uzChannelMessageId: localUz.channelMessageId,
+      });
+    }
+
     const details = await getMovieDetails(id);
     if (!details) {
+      if (localUz) {
+        return res.json({
+          ...localUz,
+          uzChannelMessageId: localUz.channelMessageId,
+        });
+      }
       return res.status(404).json({ error: 'Movie not found' });
     }
 
@@ -120,6 +179,7 @@ app.get('/api/movie/:id', async (req, res) => {
       ...details,
       title: uzTitle,
       uzOverview,
+      uzChannelMessageId: localUz?.channelMessageId || null,
     });
   } catch (error) {
     console.error('/api/movie/:id error:', error.message);
@@ -169,6 +229,66 @@ bot.use(async (ctx, next) => {
     }
   }
   return next();
+});
+
+// ==========================================
+// Closed Channel Auto-Ingest (MOVIE_CHANNEL_ID)
+// ==========================================
+bot.on('channel_post', async (ctx) => {
+  try {
+    const post = ctx.channelPost;
+    if (!MOVIE_CHANNEL_ID || String(post.chat?.id) !== MOVIE_CHANNEL_ID) return;
+
+    const hasVideo = Boolean(post.video || post.document?.mime_type?.startsWith('video/'));
+    if (!hasVideo) return;
+
+    const rawCaption = (post.caption || '').trim();
+    const cleanedQuery = rawCaption ? await fixMovieQuery(rawCaption) : '';
+    const searchResults = cleanedQuery ? await searchMovies(cleanedQuery) : [];
+
+    let movieData;
+    if (searchResults.length > 0) {
+      const details = await getMovieDetails(searchResults[0].id);
+      const [uzTitle, uzOverview] = await Promise.all([
+        translateToUzbek(details.title),
+        details.overview
+          ? translateToUzbek(details.overview)
+          : Promise.resolve("O'zbek tilidagi film."),
+      ]);
+
+      movieData = {
+        tmdbId: String(details.tmdbId),
+        title: uzTitle || details.title,
+        year: details.year,
+        rating: details.rating,
+        genres: details.genres,
+        posterUrl: details.posterUrl,
+        uzOverview,
+        channelMessageId: post.message_id,
+      };
+    } else {
+      const fallbackTitle = rawCaption.split('\n')[0].trim() || `O'zbek kino #${post.message_id}`;
+      movieData = {
+        tmdbId: `uz_${post.message_id}`,
+        title: fallbackTitle,
+        year: String(new Date().getFullYear()),
+        rating: '8.0',
+        genres: "O'zbek kino",
+        posterUrl: null,
+        uzOverview: rawCaption || "O'zbek tilidagi film.",
+        channelMessageId: post.message_id,
+      };
+    }
+
+    const { movie, updated } = upsertUzMovie(movieData);
+    if (updated) {
+      notifyAdmin(`✅ ${movie.title} bazada bor edi — o'zbekcha videosi yangilandi`);
+    } else {
+      notifyAdmin(`🎬 Yangi o'zbekcha kino Mini App'ga qo'shildi: ${movie.title}`);
+    }
+  } catch (error) {
+    console.error('channel_post error:', error.message);
+  }
 });
 
 // ==========================================
