@@ -7,8 +7,18 @@ const GEMINI_TIMEOUT_MS = 25000;
 
 const uzTranslateCache = new Map();
 
+const TRANSLATE_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+};
+
+async function translateViaMyMemory(text) {
+  const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=en|uz`;
+  const { data } = await axios.get(url, { timeout: 6000, headers: TRANSLATE_HEADERS });
+  return data?.responseData?.translatedText?.trim() || text;
+}
+
 /**
- * Fast, reliable Uzbek translation using Google Translate's free endpoint with in-memory Map cache.
+ * Fast, reliable Uzbek translation using Google Translate's free endpoint with MyMemory fallback & Map cache.
  * @param {string} text
  * @returns {Promise<string>}
  */
@@ -20,18 +30,25 @@ export async function translateToUzbek(text) {
   }
 
   try {
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=uz&dt=t&q=${encodeURIComponent(key)}`;
-    const { data } = await axios.get(url, { timeout: 5000 });
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=uz&dt=t&q=${encodeURIComponent(key)}`;
+    const { data } = await axios.get(url, { timeout: 5000, headers: TRANSLATE_HEADERS });
     const translated = Array.isArray(data?.[0])
       ? data[0].map((part) => part?.[0] || '').join('').trim()
-      : key;
+      : '';
 
     const result = translated || key;
     uzTranslateCache.set(key, result);
     return result;
   } catch (error) {
-    console.error('TRANSLATE ERROR:', error?.message || error);
-    return key;
+    console.error('TRANSLATE ERROR (Google):', error?.message || error);
+    try {
+      const fallback = await translateViaMyMemory(key);
+      uzTranslateCache.set(key, fallback);
+      return fallback;
+    } catch (mmError) {
+      console.error('TRANSLATE ERROR (MyMemory):', mmError?.message || mmError);
+      return key;
+    }
   }
 }
 
@@ -66,7 +83,7 @@ export async function translateBatchToUzbek(textsArray = []) {
   try {
     const joined = uncachedTexts.join('\n');
     const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=uz&dt=t&q=${encodeURIComponent(joined)}`;
-    const { data } = await axios.get(url, { timeout: 6000 });
+    const { data } = await axios.get(url, { timeout: 6000, headers: TRANSLATE_HEADERS });
     const translatedFull = Array.isArray(data?.[0])
       ? data[0].map((part) => part?.[0] || '').join('')
       : joined;
@@ -79,9 +96,13 @@ export async function translateBatchToUzbek(textsArray = []) {
       results[origIdx] = translatedLine;
     });
   } catch (error) {
-    console.error('TRANSLATE ERROR:', error?.message || error);
+    console.error('TRANSLATE BATCH ERROR (Google):', error?.message || error);
+    const fallbacks = await Promise.all(
+      uncachedTexts.map((t) => translateViaMyMemory(t).catch(() => t))
+    );
     uncachedIndices.forEach((origIdx, i) => {
-      results[origIdx] = uncachedTexts[i];
+      uzTranslateCache.set(uncachedTexts[i], fallbacks[i]);
+      results[origIdx] = fallbacks[i];
     });
   }
 

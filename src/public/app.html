@@ -348,11 +348,66 @@
       cursor: pointer;
     }
 
-    .player-overlay iframe {
+    .player-overlay iframe,
+    .player-overlay video {
       flex: 1;
       width: 100%;
       border: none;
+      background: #000;
     }
+
+    .player-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .player-fs {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .video-controls {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 12px;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+
+    .video-controls.active { display: flex; }
+
+    .vc-btn, .vc-select {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .player-notice {
+      display: none;
+      background: rgba(229, 9, 20, 0.14);
+      color: #ffd1d4;
+      font-size: 12px;
+      text-align: center;
+      padding: 6px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .player-notice.active { display: block; }
   </style>
 </head>
 <body>
@@ -399,9 +454,33 @@
   <div class="player-overlay" id="playerOverlay">
     <div class="player-bar">
       <span id="playerTitle">Pleyer</span>
-      <button class="player-back" id="closePlayer">⬅️ Orqaga</button>
+      <div class="player-actions">
+        <button class="player-fs" id="fullscreenBtn">⛶ To'liq ekran</button>
+        <button class="player-back" id="closePlayer">⬅️ Orqaga</button>
+      </div>
     </div>
-    <iframe id="playerFrame" src="" allowfullscreen allow="autoplay; fullscreen; encrypted-media; picture-in-picture"></iframe>
+    <div class="player-notice" id="playerNotice"></div>
+    <iframe
+      id="playerFrame"
+      src=""
+      allowfullscreen
+      webkitallowfullscreen
+      mozallowfullscreen
+      allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+    ></iframe>
+    <video id="nativeVideo" playsinline style="display:none;"></video>
+    <div class="video-controls" id="videoControls">
+      <button class="vc-btn" id="vcPlayPause">⏯️ Play/Pause</button>
+      <button class="vc-btn" id="vcBack10">⏪ -10s</button>
+      <button class="vc-btn" id="vcFwd10">⏩ +10s</button>
+      <select class="vc-select" id="vcSpeed">
+        <option value="0.5">0.5x</option>
+        <option value="1" selected>1x</option>
+        <option value="1.5">1.5x</option>
+        <option value="2">2x</option>
+      </select>
+      <button class="vc-btn" id="vcFullscreen">⛶ Fullscreen</button>
+    </div>
   </div>
 
   <script>
@@ -411,6 +490,25 @@
       tg.expand();
       tg.setHeaderColor('#0b0d12');
       tg.setBackgroundColor('#0b0d12');
+    }
+
+    async function checkAppAccess() {
+      try {
+        const user = tg?.initDataUnsafe?.user;
+        if (!user?.id) return true;
+        const res = await fetch('/api/app-visit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user }),
+        });
+        const data = await res.json();
+        if (data.banned) {
+          document.body.innerHTML =
+            '<div style="display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;text-align:center;font-size:18px;font-weight:700;color:#ef4444;">⛔ Siz admin tomonidan bloklangansiz</div>';
+          return false;
+        }
+      } catch {}
+      return true;
     }
 
     const grid = document.getElementById('moviesGrid');
@@ -483,70 +581,109 @@
         const langButtons = document.getElementById('langButtons');
         const uzbekMovies = {}; // Local Uzbek embed/video map by tmdbId
 
-        function getYouTubeEmbed(url) {
-          if (!url) return null;
-          const m = url.match(/(?:v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
-          return m ? `https://www.youtube.com/embed/${m[1]}?autoplay=1` : null;
-        }
-
-        // 1. Uzbek language (in-app embed or clean in-app notice + trailer)
+        // 1. Uzbek language (full movie player)
         const uzBtn = document.createElement('button');
         uzBtn.className = 'lang-btn primary';
-        uzBtn.textContent = "🇺🇿 O'zbek tilida ko'rish";
+        uzBtn.textContent = "🇺🇿 O'zbek tili";
         uzBtn.onclick = () => {
           if (uzbekMovies[movie.tmdbId]) {
             openPlayer(`${movie.title} (UZ)`, uzbekMovies[movie.tmdbId]);
             return;
           }
-          const trailerEmbed = getYouTubeEmbed(movie.trailerUrl);
-          if (trailerEmbed) {
-            openPlayer(`${movie.title} — Treyler (O'zbekcha dublyaj tez orada)`, trailerEmbed);
-          } else {
-            document.getElementById('modalDesc').innerHTML =
-              `<strong>ℹ️ Eslatma:</strong> O'zbekcha dublyaj tez orada qo'shiladi, hozircha Rus yoki Ingliz tilida HD formatda ko'rishingiz mumkin.`;
-          }
+          openPlayer(
+            `${movie.title} (UZ)`,
+            `https://vidsrc.cc/v2/embed/movie/${movie.tmdbId}`,
+            "ℹ️ O'zbekcha dublyaj tez orada qo'shiladi. Hozircha to'liq film pleyeri ochildi."
+          );
         };
         langButtons.appendChild(uzBtn);
 
-        // 2. Russian language (Kinobox & AutoEmbed)
-        const ruBtn1 = document.createElement('button');
-        ruBtn1.className = 'lang-btn';
-        ruBtn1.textContent = '🇷🇺 Rus tili (Kinobox)';
-        ruBtn1.onclick = () => openPlayer(`${movie.title} (RU)`, `https://kinobox.tv/api/players?tmdb=${movie.tmdbId}`);
-        langButtons.appendChild(ruBtn1);
+        // 2. Russian language (full movie player)
+        const ruBtn = document.createElement('button');
+        ruBtn.className = 'lang-btn';
+        ruBtn.textContent = '🇷🇺 Rus tili';
+        ruBtn.onclick = () =>
+          openPlayer(`${movie.title} (RU)`, `https://vidsrc.me/embed/movie?tmdb=${movie.tmdbId}&ds_lang=ru`);
+        langButtons.appendChild(ruBtn);
 
-        const ruBtn2 = document.createElement('button');
-        ruBtn2.className = 'lang-btn';
-        ruBtn2.textContent = '🇷🇺 Rus tili (AutoEmbed)';
-        ruBtn2.onclick = () => openPlayer(`${movie.title} (RU)`, `https://autoembed.co/movie/tmdb/${movie.tmdbId}`);
-        langButtons.appendChild(ruBtn2);
-
-        // 3. English language (VidSrc.cc & VidSrc.me)
-        const enBtn1 = document.createElement('button');
-        enBtn1.className = 'lang-btn';
-        enBtn1.textContent = '🇬🇧 Ingliz tili (Server 1)';
-        enBtn1.onclick = () => openPlayer(`${movie.title} (EN)`, `https://vidsrc.cc/v2/embed/movie/${movie.tmdbId}`);
-        langButtons.appendChild(enBtn1);
-
-        const enBtn2 = document.createElement('button');
-        enBtn2.className = 'lang-btn';
-        enBtn2.textContent = '🇬🇧 Ingliz tili (Server 2)';
-        enBtn2.onclick = () => openPlayer(`${movie.title} (EN)`, `https://vidsrc.me/embed/movie?tmdb=${movie.tmdbId}`);
-        langButtons.appendChild(enBtn2);
+        // 3. English language (full movie player)
+        const enBtn = document.createElement('button');
+        enBtn.className = 'lang-btn';
+        enBtn.textContent = '🇬🇧 Ingliz tili';
+        enBtn.onclick = () =>
+          openPlayer(`${movie.title} (EN)`, `https://vidsrc.cc/v2/embed/movie/${movie.tmdbId}`);
+        langButtons.appendChild(enBtn);
       } catch (err) {
         document.getElementById('modalDesc').textContent = '⚠️ Ma’lumotlarni yuklashda xatolik.';
       }
     }
 
-    function openPlayer(title, url) {
+    const nativeVideo = document.getElementById('nativeVideo');
+    const videoControls = document.getElementById('videoControls');
+    const playerNotice = document.getElementById('playerNotice');
+    const fullscreenBtn = document.getElementById('fullscreenBtn');
+
+    function requestFs(el) {
+      if (el.requestFullscreen) el.requestFullscreen();
+      else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+      else if (el.mozRequestFullScreen) el.mozRequestFullScreen();
+    }
+
+    function openPlayer(title, url, notice = '') {
       document.getElementById('playerTitle').textContent = title;
-      playerFrame.src = url;
+      if (notice) {
+        playerNotice.textContent = notice;
+        playerNotice.classList.add('active');
+      } else {
+        playerNotice.classList.remove('active');
+      }
+
+      const isDirectVideo = /\.(mp4|webm|m3u8)(\?|$)/i.test(url);
+      if (isDirectVideo) {
+        playerFrame.style.display = 'none';
+        playerFrame.src = '';
+        nativeVideo.style.display = 'block';
+        nativeVideo.src = url;
+        nativeVideo.play().catch(() => {});
+        videoControls.classList.add('active');
+      } else {
+        nativeVideo.pause();
+        nativeVideo.src = '';
+        nativeVideo.style.display = 'none';
+        videoControls.classList.remove('active');
+        playerFrame.style.display = 'block';
+        playerFrame.src = url;
+      }
+
       playerOverlay.classList.add('open');
     }
+
+    fullscreenBtn.onclick = () => {
+      const target = nativeVideo.style.display === 'block' ? nativeVideo : playerFrame;
+      requestFs(target);
+    };
+
+    document.getElementById('vcPlayPause').onclick = () => {
+      if (nativeVideo.paused) nativeVideo.play();
+      else nativeVideo.pause();
+    };
+    document.getElementById('vcBack10').onclick = () => {
+      nativeVideo.currentTime = Math.max(0, nativeVideo.currentTime - 10);
+    };
+    document.getElementById('vcFwd10').onclick = () => {
+      nativeVideo.currentTime += 10;
+    };
+    document.getElementById('vcSpeed').onchange = (e) => {
+      nativeVideo.playbackRate = Number(e.target.value);
+    };
+    document.getElementById('vcFullscreen').onclick = () => requestFs(nativeVideo);
 
     closePlayer.onclick = () => {
       playerOverlay.classList.remove('open');
       playerFrame.src = '';
+      nativeVideo.pause();
+      nativeVideo.src = '';
+      playerNotice.classList.remove('active');
     };
 
     closeModal.onclick = () => detailModal.classList.remove('open');
@@ -569,7 +706,9 @@
       if (e.key === 'Enter') loadMovies(currentGenre, searchInput.value.trim());
     });
 
-    loadMovies('all');
+    checkAppAccess().then((allowed) => {
+      if (allowed) loadMovies('all');
+    });
   </script>
 </body>
 </html>

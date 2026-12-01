@@ -17,10 +17,19 @@ import {
   translateBatchToUzbek,
 } from './services/aiService.js';
 import { getSocialMediaMetadata } from './services/instagram.js';
+import {
+  getUser,
+  upsertUser,
+  setUserStatus,
+  getStats,
+  getRecentUsers,
+  getActiveUsers,
+} from './services/userStore.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3000;
 const BOT_TOKEN = process.env.BOT_TOKEN;
+const ADMIN_ID = process.env.ADMIN_ID ? String(process.env.ADMIN_ID).trim() : null;
 const WEBAPP_URL = (process.env.WEBAPP_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
 
 if (!BOT_TOKEN) {
@@ -32,6 +41,7 @@ if (!BOT_TOKEN) {
 // 1. Express.js Server (Mini App Player)
 // ==========================================
 const app = express();
+app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
 app.get('/health', (_req, res) => {
@@ -44,6 +54,28 @@ app.get('/watch/:imdbId', (_req, res) => {
 
 app.get('/app', (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'app.html'));
+});
+
+app.post('/api/app-visit', async (req, res) => {
+  try {
+    const tgUser = req.body?.user;
+    if (!tgUser?.id) {
+      return res.json({ banned: false });
+    }
+    const existing = getUser(tgUser.id);
+    if (existing?.status === 'banned') {
+      return res.json({ banned: true });
+    }
+    const { user, isNew } = upsertUser(tgUser);
+    if (isNew && user && ADMIN_ID) {
+      const uname = user.username ? `@${user.username}` : 'yo‘q';
+      notifyAdmin(`🆕 Yangi foydalanuvchi (Mini App): ${user.first_name} (${uname}) | ID: ${user.id}`);
+    }
+    return res.json({ banned: false });
+  } catch (err) {
+    console.error('/api/app-visit error:', err.message);
+    return res.json({ banned: false });
+  }
 });
 
 app.get('/api/movies', async (req, res) => {
@@ -103,6 +135,155 @@ const server = app.listen(PORT, () => {
 // 2. Telegraf Bot Setup
 // ==========================================
 const bot = new Telegraf(BOT_TOKEN);
+
+function isAdmin(ctx) {
+  return Boolean(ADMIN_ID && String(ctx.from?.id) === ADMIN_ID);
+}
+
+async function notifyAdmin(text) {
+  if (!ADMIN_ID) return;
+  try {
+    await bot.telegram.sendMessage(ADMIN_ID, text);
+  } catch (err) {
+    console.error('notifyAdmin error:', err.message);
+  }
+}
+
+// Global middleware: track users & block banned users
+bot.use(async (ctx, next) => {
+  if (ctx.from?.id) {
+    const existing = getUser(ctx.from.id);
+    if (existing?.status === 'banned' && !isAdmin(ctx)) {
+      if (ctx.callbackQuery) {
+        await ctx.answerCbQuery('⛔ Siz admin tomonidan bloklangansiz', { show_alert: true }).catch(() => {});
+      } else {
+        await ctx.reply('⛔ Siz admin tomonidan bloklangansiz').catch(() => {});
+      }
+      return;
+    }
+
+    const { user, isNew } = upsertUser(ctx.from);
+    if (isNew && user) {
+      const uname = user.username ? `@${user.username}` : 'yo‘q';
+      notifyAdmin(`🆕 Yangi foydalanuvchi: ${user.first_name} (${uname}) | ID: ${user.id}`);
+    }
+  }
+  return next();
+});
+
+// ==========================================
+// Super Admin Commands (/admin, /ban, /unban, /broadcast)
+// ==========================================
+bot.command('admin', async (ctx) => {
+  if (!isAdmin(ctx)) return;
+  const stats = getStats();
+  const text = [
+    '👑 <b>Super Admin Panel</b>',
+    '',
+    `👥 Jami foydalanuvchilar: <b>${stats.total}</b>`,
+    `✅ Faol: <b>${stats.active}</b>`,
+    `🚫 Bloklangan: <b>${stats.banned}</b>`,
+    `🚪 Chiqib ketgan: <b>${stats.left}</b>`,
+  ].join('\n');
+
+  await ctx.reply(text, {
+    parse_mode: 'HTML',
+    ...Markup.inlineKeyboard([
+      [Markup.button.callback("👥 Foydalanuvchilar ro'yxati", 'admin_users')],
+      [
+        Markup.button.callback('🚫 Bloklash', 'admin_ban_help'),
+        Markup.button.callback('✅ Blokdan chiqarish', 'admin_unban_help'),
+      ],
+      [Markup.button.callback('📢 Hammaga xabar yuborish', 'admin_broadcast_help')],
+    ]),
+  });
+});
+
+bot.action('admin_users', async (ctx) => {
+  if (!isAdmin(ctx)) return ctx.answerCbQuery();
+  await ctx.answerCbQuery();
+  const recent = getRecentUsers(15);
+  if (!recent.length) {
+    return ctx.reply('Hozircha foydalanuvchilar yo‘q.');
+  }
+  const lines = recent.map((u, i) => {
+    const uname = u.username ? `@${u.username}` : 'username yo‘q';
+    const icon = u.status === 'banned' ? '🚫' : u.status === 'left' ? '🚪' : '✅';
+    return `${i + 1}. ${icon} <b>${escapeHtml(u.first_name)}</b> (${escapeHtml(uname)}) | <code>${u.id}</code>`;
+  });
+  await ctx.reply(`👥 <b>Oxirgi foydalanuvchilar:</b>\n\n${lines.join('\n')}`, {
+    parse_mode: 'HTML',
+  });
+});
+
+bot.action('admin_ban_help', async (ctx) => {
+  if (!isAdmin(ctx)) return ctx.answerCbQuery();
+  await ctx.answerCbQuery();
+  await ctx.reply('🚫 Foydalanuvchini bloklash uchun:\n<code>/ban USER_ID</code>', { parse_mode: 'HTML' });
+});
+
+bot.action('admin_unban_help', async (ctx) => {
+  if (!isAdmin(ctx)) return ctx.answerCbQuery();
+  await ctx.answerCbQuery();
+  await ctx.reply('✅ Blokdan chiqarish uchun:\n<code>/unban USER_ID</code>', { parse_mode: 'HTML' });
+});
+
+bot.action('admin_broadcast_help', async (ctx) => {
+  if (!isAdmin(ctx)) return ctx.answerCbQuery();
+  await ctx.answerCbQuery();
+  await ctx.reply('📢 Hammaga xabar yuborish uchun:\n<code>/broadcast Xabar matni</code>', { parse_mode: 'HTML' });
+});
+
+bot.command('ban', async (ctx) => {
+  if (!isAdmin(ctx)) return;
+  const targetId = ctx.message.text.split(/\s+/)[1];
+  if (!targetId) {
+    return ctx.reply('Foydalanish: /ban <user_id>');
+  }
+  setUserStatus(targetId, 'banned');
+  await ctx.reply(`🚫 Foydalanuvchi (${targetId}) bloklandi.`);
+});
+
+bot.command('unban', async (ctx) => {
+  if (!isAdmin(ctx)) return;
+  const targetId = ctx.message.text.split(/\s+/)[1];
+  if (!targetId) {
+    return ctx.reply('Foydalanish: /unban <user_id>');
+  }
+  setUserStatus(targetId, 'active');
+  await ctx.reply(`✅ Foydalanuvchi (${targetId}) blokdan chiqarildi.`);
+});
+
+bot.command('broadcast', async (ctx) => {
+  if (!isAdmin(ctx)) return;
+  const msg = ctx.message.text.replace(/^\/broadcast\s*/i, '').trim();
+  if (!msg) {
+    return ctx.reply('Foydalanish: /broadcast <xabar matni>');
+  }
+
+  const activeUsers = getActiveUsers();
+  let sent = 0;
+  let failed = 0;
+
+  await ctx.reply(`📢 ${activeUsers.length} ta faol foydalanuvchiga xabar yuborilmoqda...`);
+
+  for (const u of activeUsers) {
+    try {
+      await bot.telegram.sendMessage(u.id, msg);
+      sent++;
+    } catch (err) {
+      failed++;
+      if (err?.response?.error_code === 403 || String(err?.message).includes('403')) {
+        setUserStatus(u.id, 'left');
+        const uname = u.username ? `@${u.username}` : 'yo‘q';
+        notifyAdmin(`🚪 Foydalanuvchi botni bloklab chiqib ketdi: ${u.first_name} (${uname}) | ID: ${u.id}`);
+      }
+    }
+    await new Promise((r) => setTimeout(r, 40));
+  }
+
+  await ctx.reply(`✅ Xabar yuborish tugadi!\nYuborildi: ${sent}\nXato/Chiqib ketgan: ${failed}`);
+});
 
 const URL_REGEX = /https?:\/\/[^\s]+/i;
 

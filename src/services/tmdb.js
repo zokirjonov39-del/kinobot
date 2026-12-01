@@ -1,6 +1,30 @@
 import axios from 'axios';
 
 const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
+const UZ_GENRE_NAMES = {
+  Action: 'Jangari',
+  'Science Fiction': 'Fantastika',
+  Adventure: 'Sarguzasht',
+  Horror: "Qo'rqinchli",
+  Animation: 'Multfilm',
+  Comedy: 'Komediya',
+  Drama: 'Drama',
+  Thriller: 'Triller',
+  Crime: 'Jinoyat',
+  Romance: 'Melodrama',
+  Fantasy: 'Fentezi',
+  Family: 'Oilaviy',
+  Mystery: 'Sirli',
+  Documentary: 'Hujjatli',
+  War: 'Urush',
+  History: 'Tarixiy',
+  Western: 'Vestern',
+  Music: 'Musiqiy',
+};
+
+function getTodayDate() {
+  return new Date().toISOString().split('T')[0];
+}
 const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p/w500';
 
 const tmdbClient = axios.create({
@@ -60,7 +84,11 @@ export async function getMovieDetails(tmdbId) {
     const posterUrl = data.poster_path ? `${TMDB_IMAGE_BASE}${data.poster_path}` : null;
     const year = data.release_date ? data.release_date.slice(0, 4) : 'N/A';
     const rating = data.vote_average ? Number(data.vote_average).toFixed(1) : 'N/A';
-    const genres = (data.genres || []).map((g) => g.name).slice(0, 3).join(', ') || 'Kino';
+    const genres =
+      (data.genres || [])
+        .map((g) => UZ_GENRE_NAMES[g.name] || g.name)
+        .slice(0, 3)
+        .join(', ') || 'Kino';
 
     // Find best YouTube trailer
     const videos = data.videos?.results || [];
@@ -131,8 +159,11 @@ const GENRE_MAP = {
  */
 export async function getCatalogMovies({ genre = 'all', query = '' } = {}) {
   try {
+    const today = getTodayDate();
+
     if (query && query.trim()) {
-      return await searchMovies(query.trim());
+      const results = await searchMovies(query.trim());
+      return results.filter((m) => m.release_date && m.release_date <= today);
     }
 
     const key = (genre || 'all').toLowerCase();
@@ -140,24 +171,26 @@ export async function getCatalogMovies({ genre = 'all', query = '' } = {}) {
       const { data } = await tmdbClient.get('/trending/movie/week', {
         params: { api_key: getApiKey(), language: 'en-US' },
       });
-      return data.results || [];
+      return (data.results || []).filter(
+        (m) => m.release_date && m.release_date <= today && (m.vote_count || 0) >= 100
+      );
     }
+
+    const discoverParams = {
+      api_key: getApiKey(),
+      sort_by: 'popularity.desc',
+      include_adult: false,
+      'primary_release_date.lte': today,
+      'vote_count.gte': 100,
+      language: 'en-US',
+    };
 
     if (GENRE_MAP[key]) {
-      const { data } = await tmdbClient.get('/discover/movie', {
-        params: {
-          api_key: getApiKey(),
-          with_genres: GENRE_MAP[key],
-          sort_by: 'popularity.desc',
-          include_adult: false,
-          language: 'en-US',
-        },
-      });
-      return data.results || [];
+      discoverParams.with_genres = GENRE_MAP[key];
     }
 
-    const { data } = await tmdbClient.get('/movie/popular', {
-      params: { api_key: getApiKey(), language: 'en-US' },
+    const { data } = await tmdbClient.get('/discover/movie', {
+      params: discoverParams,
     });
     return data.results || [];
   } catch (error) {
