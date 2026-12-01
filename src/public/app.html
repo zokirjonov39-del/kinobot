@@ -455,6 +455,7 @@
     <div class="player-bar">
       <span id="playerTitle">Pleyer</span>
       <div class="player-actions">
+        <button class="player-fs" id="switchPlayerBtn">🔄 Boshqa pleyer</button>
         <button class="player-fs" id="fullscreenBtn">⛶ To'liq ekran</button>
         <button class="player-back" id="closePlayer">⬅️ Orqaga</button>
       </div>
@@ -463,6 +464,7 @@
     <iframe
       id="playerFrame"
       src=""
+      referrerpolicy="origin"
       allowfullscreen
       webkitallowfullscreen
       mozallowfullscreen
@@ -587,13 +589,14 @@
         uzBtn.textContent = "🇺🇿 O'zbek tili";
         uzBtn.onclick = () => {
           if (uzbekMovies[movie.tmdbId]) {
-            openPlayer(`${movie.title} (UZ)`, uzbekMovies[movie.tmdbId]);
+            openPlayer(`${movie.title} (UZ)`, uzbekMovies[movie.tmdbId], '', movie.tmdbId);
             return;
           }
           openPlayer(
             `${movie.title} (UZ)`,
-            `https://vidsrc.cc/v2/embed/movie/${movie.tmdbId}`,
-            "ℹ️ O'zbekcha dublyaj tez orada qo'shiladi. Hozircha to'liq film pleyeri ochildi."
+            `https://player.videasy.net/movie/${movie.tmdbId}`,
+            "ℹ️ O'zbekcha dublyaj tez orada qo'shiladi. Hozircha to'liq film pleyeri ochildi.",
+            movie.tmdbId
           );
         };
         langButtons.appendChild(uzBtn);
@@ -603,7 +606,7 @@
         ruBtn.className = 'lang-btn';
         ruBtn.textContent = '🇷🇺 Rus tili';
         ruBtn.onclick = () =>
-          openPlayer(`${movie.title} (RU)`, `https://vidsrc.me/embed/movie?tmdb=${movie.tmdbId}&ds_lang=ru`);
+          openPlayer(`${movie.title} (RU)`, `https://player.videasy.net/movie/${movie.tmdbId}`, '', movie.tmdbId);
         langButtons.appendChild(ruBtn);
 
         // 3. English language (full movie player)
@@ -611,7 +614,7 @@
         enBtn.className = 'lang-btn';
         enBtn.textContent = '🇬🇧 Ingliz tili';
         enBtn.onclick = () =>
-          openPlayer(`${movie.title} (EN)`, `https://vidsrc.cc/v2/embed/movie/${movie.tmdbId}`);
+          openPlayer(`${movie.title} (EN)`, `https://player.videasy.net/movie/${movie.tmdbId}`, '', movie.tmdbId);
         langButtons.appendChild(enBtn);
       } catch (err) {
         document.getElementById('modalDesc').textContent = '⚠️ Ma’lumotlarni yuklashda xatolik.';
@@ -622,6 +625,19 @@
     const videoControls = document.getElementById('videoControls');
     const playerNotice = document.getElementById('playerNotice');
     const fullscreenBtn = document.getElementById('fullscreenBtn');
+    const switchPlayerBtn = document.getElementById('switchPlayerBtn');
+
+    let currentTmdbId = null;
+    let currentPlayerIdx = 0;
+
+    function getFallbackPlayers(tmdbId) {
+      return [
+        `https://player.videasy.net/movie/${tmdbId}`,
+        `https://vidsrc.xyz/embed/movie/${tmdbId}`,
+        `https://embed.su/embed/movie/${tmdbId}`,
+        `https://moviesapi.club/movie/${tmdbId}`,
+      ];
+    }
 
     function requestFs(el) {
       if (el.requestFullscreen) el.requestFullscreen();
@@ -629,7 +645,9 @@
       else if (el.mozRequestFullScreen) el.mozRequestFullScreen();
     }
 
-    function openPlayer(title, url, notice = '') {
+    function openPlayer(title, url, notice = '', tmdbId = null) {
+      currentTmdbId = tmdbId;
+      currentPlayerIdx = 0;
       document.getElementById('playerTitle').textContent = title;
       if (notice) {
         playerNotice.textContent = notice;
@@ -639,6 +657,8 @@
       }
 
       const isDirectVideo = /\.(mp4|webm|m3u8)(\?|$)/i.test(url);
+      switchPlayerBtn.style.display = !isDirectVideo && tmdbId ? 'inline-block' : 'none';
+
       if (isDirectVideo) {
         playerFrame.style.display = 'none';
         playerFrame.src = '';
@@ -657,6 +677,13 @@
 
       playerOverlay.classList.add('open');
     }
+
+    switchPlayerBtn.onclick = () => {
+      if (!currentTmdbId) return;
+      const list = getFallbackPlayers(currentTmdbId);
+      currentPlayerIdx = (currentPlayerIdx + 1) % list.length;
+      playerFrame.src = list[currentPlayerIdx];
+    };
 
     fullscreenBtn.onclick = () => {
       const target = nativeVideo.style.display === 'block' ? nativeVideo : playerFrame;
