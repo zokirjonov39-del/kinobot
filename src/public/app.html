@@ -683,6 +683,14 @@
                 return;
               }
 
+              if (pData.directMovieUrl) {
+                uzBtn.disabled = false;
+                uzBtn.textContent = "🇺🇿 O'zbek tilida ko'rish";
+                if (tg?.openLink) tg.openLink(pData.directMovieUrl);
+                else window.open(pData.directMovieUrl, '_blank');
+                return;
+              }
+
               uzBtn.style.display = 'none';
               const fbWrap = document.createElement('div');
               fbWrap.style.cssText = 'display:grid;gap:8px;';

@@ -27,16 +27,25 @@ async function extractPlayerFromPage(pageUrl) {
   });
   const $ = cheerio.load(html);
 
-  const videoSrc =
-    $('video source[src]').attr('src') ||
-    $('video[src]').attr('src') ||
-    html.match(/https?:\/\/[^\s"'<>]+\.(?:mp4|m3u8)(?:\?[^\s"'<>]*)?/i)?.[0];
+  // a) Playerjs / file: .mp4 or .m3u8 in HTML or <script> tags
+  const scriptContent = $('script')
+    .map((_, el) => $(el).html() || '')
+    .get()
+    .join('\n');
+  const combinedText = `${html}\n${scriptContent}`;
+  const mediaMatches = combinedText.match(/https?:\/\/[^"'\s<>]+\.(?:mp4|m3u8)[^"'\s<>]*/gi);
+  if (mediaMatches && mediaMatches.length > 0) {
+    return { type: 'video', url: mediaMatches[0] };
+  }
 
+  // b) <video> / <source src="...">
+  const videoSrc = $('video source[src]').attr('src') || $('video[src]').attr('src');
   if (videoSrc) {
     const resolved = resolveUrl(pageUrl, videoSrc);
     if (resolved) return { type: 'video', url: resolved };
   }
 
+  // c) <iframe> src
   const iframeSrc = $('iframe[src]').attr('src') || $('iframe[data-src]').attr('data-src');
   if (iframeSrc && !iframeSrc.includes('youtube.com/embed') && !iframeSrc.includes('googletagmanager')) {
     const resolved = resolveUrl(pageUrl, iframeSrc);
@@ -64,22 +73,44 @@ async function tryUzmovi(query) {
   return player ? { found: true, ...player, sourceUrl: movieUrl } : null;
 }
 
-async function tryAsilmedia(query) {
+async function tryAsilmedia(query, year = '') {
   const searchUrl = `https://asilmedia.org/index.php?do=search&subaction=search&story=${encodeURIComponent(query)}`;
   const { data: html } = await axios.get(searchUrl, {
     timeout: 7000,
     headers: BROWSER_HEADERS,
   });
   const $ = cheerio.load(html);
-  const firstHref =
-    $('.shortstory a[href], .movie-item a[href], article a[href]').first().attr('href') ||
-    $('a[href$=".html"]').first().attr('href');
 
-  const movieUrl = resolveUrl('https://asilmedia.org', firstHref);
+  const candidates = [];
+  $('a[href*=".html"]').each((_, el) => {
+    const href = $(el).attr('href') || '';
+    if (/\d+-[a-z0-9-]+\.html/i.test(href)) {
+      candidates.push({
+        href,
+        text: $(el).text() || '',
+      });
+    }
+  });
+
+  if (!candidates.length) return null;
+
+  let chosen = candidates[0];
+  if (year) {
+    const yearMatch = candidates.find(
+      (c) => c.href.includes(String(year)) || c.text.includes(String(year))
+    );
+    if (yearMatch) chosen = yearMatch;
+  }
+
+  const movieUrl = resolveUrl('https://asilmedia.org', chosen.href);
   if (!movieUrl) return null;
 
   const player = await extractPlayerFromPage(movieUrl);
-  return player ? { found: true, ...player, sourceUrl: movieUrl } : null;
+  if (player) {
+    return { found: true, ...player, moviePageUrl: movieUrl };
+  }
+
+  return { found: false, directMovieUrl: movieUrl };
 }
 
 /**
@@ -109,17 +140,20 @@ export async function findUzbekPlayer(title, year = '') {
   }
 
   try {
+    const asilRes = await tryAsilmedia(query, year);
+    if (asilRes?.found) return asilRes;
+    if (asilRes?.directMovieUrl) {
+      return { found: false, directMovieUrl: asilRes.directMovieUrl, fallbackLinks };
+    }
+  } catch (err) {
+    console.warn('Asilmedia parser skipped:', err.message);
+  }
+
+  try {
     const uzmoviRes = await tryUzmovi(query);
     if (uzmoviRes) return uzmoviRes;
   } catch (err) {
     console.warn('Uzmovi parser skipped:', err.message);
-  }
-
-  try {
-    const asilRes = await tryAsilmedia(query);
-    if (asilRes) return asilRes;
-  } catch (err) {
-    console.warn('Asilmedia parser skipped:', err.message);
   }
 
   return { found: false, fallbackLinks };
